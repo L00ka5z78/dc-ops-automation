@@ -36,7 +36,7 @@ Po imporcie przypisz credentials ręcznie (SSH, GitHub, Slack, Header Auth).
 
 | Plik | Workflow | Status |
 | ---- | -------- | ------ |
-| —    | WF-01 alert-to-incident     | 📋 planowany |
+| `wf-01-alert-to-incident.json` | WF-01 alert-to-incident | 🟡 przetestowany z atrapami, czeka na test w labie |
 | —    | WF-02 backup-watchdog       | 📋 planowany |
 | —    | WF-03 container-remediation | 📋 planowany |
 | —    | WF-04 weekly-ops-report     | 📋 planowany |

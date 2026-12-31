@@ -26,7 +26,7 @@ Warstwa automatyzacji na n8n, która domyka pętlę **wykrycie → kontekst → 
 
 | ID    | Workflow                | Wyzwalacz                    | Efekt                                                                  | Status       |
 | ----- | ----------------------- | ---------------------------- | ---------------------------------------------------------------------- | ------------ |
-| WF-01 | `alert-to-incident`     | Webhook z Alertmanagera      | Szkic incydentu jako GitHub Issue (host, metryki, logi, link do runbooka), zamknięcie po `resolved` z czasem trwania | 📋 Planowany |
+| WF-01 | `alert-to-incident`     | Webhook z Alertmanagera      | Szkic incydentu jako GitHub Issue (host, metryka, link do runbooka), zamknięcie po `resolved` z czasem trwania | 🟡 Czeka na test w labie |
 | WF-02 | `backup-watchdog`       | Harmonogram (codziennie)     | Alert, gdy backup jest za stary lub podejrzanie mały                   | 📋 Planowany |
 | WF-03 | `container-remediation` | Harmonogram + SSH            | Restart niezdrowego kontenera **po zatwierdzeniu przez człowieka**     | 📋 Planowany |
 | WF-04 | `weekly-ops-report`     | Harmonogram (poniedziałek)   | Tygodniowe podsumowanie: alerty, backupy, dostępność                   | 📋 Planowany |

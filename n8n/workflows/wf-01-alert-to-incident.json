@@ -1,0 +1,339 @@
+{
+  "id": "wf01AlertIncident",
+  "name": "WF-01 alert to incident",
+  "nodes": [
+    {
+      "id": "alertmanager",
+      "name": "Alertmanager",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alertmanager",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "webhookId": "alertmanager"
+    },
+    {
+      "id": "konfiguracja-i-alerty",
+      "name": "Konfiguracja i alerty",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Ustawienia workflowu - sprawdź przed aktywacją\nconst REPO = 'L00ka5z78/dc-ops-incidents';   // PRYWATNE repo na issues\nconst GITHUB_API = 'https://api.github.com';\nconst PROM_URL = 'http://host.docker.internal:9090';\nconst RUNBOOKS = 'https://github.com/L00ka5z78/dc-operations-lab/blob/main/docs/runbooks/';\n\nconst RULES = {\n  HighCPUUsage: ['100 - (avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\",instance=\"$I\"}[5m])) * 100)', 'operations-guide.md'],\n  HighMemoryUsage: ['100 * (1 - node_memory_MemAvailable_bytes{instance=\"$I\"} / node_memory_MemTotal_bytes{instance=\"$I\"})', 'operations-guide.md'],\n  HighDiskUsage: ['100 - (node_filesystem_avail_bytes{mountpoint=\"/\",instance=\"$I\"} / node_filesystem_size_bytes{mountpoint=\"/\",instance=\"$I\"} * 100)', 'logrotate.md'],\n  HostDown: ['up{job=\"node_exporter\",instance=\"$I\"}', 'network-troubleshooting.md'],\n};\n\nreturn ($input.first().json.body.alerts || []).map(a => {\n  const [query, runbook] = RULES[a.labels.alertname] || ['up{instance=\"$I\"}', 'INDEX.md'];\n  return { json: {\n    alert: a, repo: REPO, githubApi: GITHUB_API, promUrl: PROM_URL,\n    query: query.replace(/\\$I/g, a.labels.instance || ''),\n    runbook: RUNBOOKS + runbook,\n  }};\n});"
+      }
+    },
+    {
+      "id": "prometheus",
+      "name": "Prometheus",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.promUrl }}/api/v1/query",
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.query }}"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "otwarte-issues",
+      "name": "Otwarte issues",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Konfiguracja i alerty').first().json.githubApi }}/repos/{{ $('Konfiguracja i alerty').first().json.repo }}/issues?state=open&labels=incident&per_page=100",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi"
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "decyzja",
+      "name": "Decyzja",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const alerts = $('Konfiguracja i alerty').all();\nconst prom = $('Prometheus').all();\n// odpowiedź GitHuba: każde issue to osobny element\nconst issues = $('Otwarte issues').all().map(i => i.json).filter(i => i.number);\nconst out = [];\nconst seen = new Set();\n\nalerts.forEach((item, idx) => {\n  const { alert: a, repo, githubApi, runbook, query } = item.json;\n  const marker = `<!-- fingerprint:${a.fingerprint} -->`;\n  if (seen.has(a.fingerprint)) return;\n  seen.add(a.fingerprint);\n  const open = issues.find(i => (i.body || '').includes(marker));\n  const base = `${githubApi}/repos/${repo}/issues`;\n  const { alertname, instance = 'brak', severity = 'brak' } = a.labels;\n\n  if (a.status === 'firing' && !open) {\n    const value = prom[idx]?.json?.data?.result?.[0]?.value?.[1];\n    const body = [\n      marker,\n      '| Pole | Wartość |', '| --- | --- |',\n      `| Host | ${instance} |`,\n      `| Severity | ${severity} |`,\n      `| Początek | ${a.startsAt} |`,\n      `| Wartość metryki | ${value === undefined ? 'niedostępna' : Number(value).toFixed(1)} |`,\n      `| Zapytanie | \\`${query}\\` |`,\n      `| Runbook | ${runbook} |`,\n      '', '## Objawy', a.annotations?.description || a.annotations?.summary || '',\n      '', '## Diagnoza', '_do uzupełnienia_',\n      '', '## Przyczyna źródłowa', '_do uzupełnienia_',\n      '', '## Rozwiązanie', '_do uzupełnienia_',\n    ].join('\\n');\n    out.push({ json: { action: 'create', url: base,\n      payload: { title: `[${alertname}] ${instance}`, body, labels: ['incident'] } } });\n  }\n\n  if (a.status === 'resolved' && open) {\n    const min = Math.round((new Date(a.endsAt) - new Date(a.startsAt)) / 60000);\n    out.push({ json: { action: 'close', url: `${base}/${open.number}`,\n      comment: `Alert wygasł: ${a.endsAt}. Czas trwania: ${min} min.` } });\n  }\n});\nreturn out.length ? out : [{ json: { action: 'none' } }];"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "utworzyc",
+      "name": "Utworzyc",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "create",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "utworz-issue",
+      "name": "Utworz issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}"
+      }
+    },
+    {
+      "id": "zamknac",
+      "name": "Zamknac",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "close",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "komentarz",
+      "name": "Komentarz",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}/comments",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $json.comment }) }}"
+      }
+    },
+    {
+      "id": "zamknij-issue",
+      "name": "Zamknij issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        100
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Zamknac').item.json.url }}",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: \"closed\", state_reason: \"completed\" }) }}"
+      }
+    },
+    {
+      "id": "nic-do-zrobienia",
+      "name": "Nic do zrobienia",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        260
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Alertmanager": {
+      "main": [
+        [
+          {
+            "node": "Konfiguracja i alerty",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Konfiguracja i alerty": {
+      "main": [
+        [
+          {
+            "node": "Prometheus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prometheus": {
+      "main": [
+        [
+          {
+            "node": "Otwarte issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Otwarte issues": {
+      "main": [
+        [
+          {
+            "node": "Decyzja",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decyzja": {
+      "main": [
+        [
+          {
+            "node": "Utworzyc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Utworzyc": {
+      "main": [
+        [
+          {
+            "node": "Utworz issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Zamknac",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zamknac": {
+      "main": [
+        [
+          {
+            "node": "Komentarz",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nic do zrobienia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Komentarz": {
+      "main": [
+        [
+          {
+            "node": "Zamknij issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
